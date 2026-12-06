@@ -93,7 +93,7 @@ float progressiveGain     = 0.000030f;
 float errorDeadband       = 25.0f;
 float maxIntegral         = 2500.0f;
 float integralActiveZone  = 1200.0f;
-float dFilterAlpha        = 0.50f;
+float dFilterAlpha        = 0.25f;
 float maxCorrection       = 240.0f;
 
 // 3. Global Speed Multiplier & Base Speeds (Exact 1.14.5.2 Defaults)
@@ -183,7 +183,8 @@ float dt = 0.0020f;
 int16_t position = 3500;
 int16_t lastPosition = 3500;
 float filteredPosition = 3500.0f;
-const float POSITION_ALPHA = 0.68f;
+const float POSITION_ALPHA = 0.55f;
+bool prevLineVisible = false;
 
 // Encoder Kinematics for 2x2 Code Block (6x6 cm) & Obstacle U-Turn
 const long TICKS_UTURN_BLIND  = 135; // ~120 degrees coarse spin before line search
@@ -198,8 +199,9 @@ const long TICKS_BLOCK_6CM    = 43;  // 6.0 cm travel for full 2x2 grid
 
 bool dataStreamActive = false;
 
-uint32_t lastPosSendMs = 0;     // 10 Hz
-uint32_t lastAllDataSendMs = 0; // 5 Hz
+uint32_t lastPosSendMs      = 0; // 10 Hz
+uint32_t lastAllDataSendMs  = 0; // 5 Hz
+uint32_t lastSerial3BurstMs = 0; // Prevents Serial3 TX overrun with [ACTION]/$CODE
 
 int16_t ultrasonicDistanceCm = 400;
 uint8_t obstacleConfirmCount = 0;
@@ -213,6 +215,7 @@ int16_t actualPwmRight = 0;
 // PID Telemetry Variables
 float integral = 0.0f;
 float lastError = 0.0f;
+float lastRawError = 0.0f;
 float derivativeFiltered = 0.0f;
 float pidPTerm = 0.0f;
 float pidITerm = 0.0f;
@@ -224,6 +227,8 @@ int16_t pidOutputOut = 0;
 char lastDecodedCode[5] = "0000";
 uint8_t decodePhase = 0;
 long decodeTickOffset = 0;
+long decodeStartTicks = 0;
+long decodeSyncDiff   = 0;
 uint16_t cVote = 0, dVote = 0, aVote = 0, bVote = 0;
 uint16_t sampleCountRow1 = 0, sampleCountRow2 = 0;
 bool codeCandActive = false;
@@ -252,11 +257,12 @@ const uint8_t  REACQUIRE_CONFIRM = 16;
 const uint8_t  IR_JUNC_CONFIRM   = 3;
 const uint16_t IR_JUNC_LATCH_MS  = 150;
 
-const uint16_t PROBE_MS         = 45;
-const uint16_t ALIGN_MS         = 15;
-const uint16_t PIVOT_TIMEOUT_MS = 1400;
-const uint16_t UTURN_TIMEOUT_MS = 3500;
-const uint16_t JUNC_COOLDOWN_MS = 250;
+const uint16_t PROBE_MS              = 45;
+const uint16_t ALIGN_MS              = 15;
+const uint16_t PIVOT_TIMEOUT_MS      = 1400;
+const uint16_t UTURN_TIMEOUT_MS      = 3500;
+const uint16_t LOST_UTURN_TIMEOUT_MS = 1400;
+const uint16_t JUNC_COOLDOWN_MS      = 250;
 
 const int16_t  REACQUIRE_WINDOW = 800;
 
@@ -343,8 +349,6 @@ uint8_t checkerCounter = 0;
 uint8_t finishCounter = 0;
 uint8_t codeBlockCounter = 0;
 uint32_t junctionCooldownStart = 0;
-uint32_t lostSince = 0;
-uint32_t checkerLostSince = 0;
 
 uint8_t  irLeftConfirmCount = 0;
 uint8_t  irRightConfirmCount = 0;
@@ -354,6 +358,7 @@ uint32_t irLeftLatchTime = 0;
 uint32_t irRightLatchTime = 0;
 
 uint32_t stateTimer = 0;
+uint32_t pivotBrakeStartMs = 0;
 int8_t pivotDir = 0;
 uint8_t pivotPhase = 0;
 uint8_t uturnPhase = 0;
@@ -364,6 +369,10 @@ int8_t lostDirection = 0;
 int8_t captureDirection = -1;
 int8_t brakeReturnDir = 1;
 uint8_t lostCaptureCount = 0;
+long gapProbeStartTicks = 0;
+long gapProbeSyncDiff   = 0;
+long uturnStartL = 0;
+long uturnStartR = 0;
 
 volatile long leftEncoderCount = 0;
 volatile long rightEncoderCount = 0;
@@ -380,7 +389,7 @@ void setMotors(int left, int right);
 void stopMotors();
 void readEncoders(long &left, long &right);
 void resetEncoders();
-void driveStraightEncoderSync(int baseSpeed);
+void driveStraightEncoderSync(int baseSpeed, long refDiff = 0);
 void resumeFollow();
 void startLost();
 void startUturn(const char* reason);
@@ -393,7 +402,6 @@ void transitionToState(State newState);
 void handleDataStreaming();
 void isrLeftEncoder();
 void isrRightEncoder();
-float parseScaledFloat(const String &tok);
 void waitForConfigValues();
 void setupService();
 void applySpeedScale();
@@ -454,9 +462,16 @@ void transitionToState(State newState) {
              getStateString(state), getStateString(newState));
     Serial.println(actBuf);
     Serial3.println(actBuf);
+    lastSerial3BurstMs = millis();
 #endif
     state = newState;
     stateTimer = millis();
+    if (newState != ST_FOLLOW && newState != ST_CHECKER) {
+      pidPTerm = 0.0f;
+      pidITerm = 0.0f;
+      pidDTerm = 0.0f;
+      pidOutputOut = 0;
+    }
   }
 }
 
@@ -511,10 +526,10 @@ void spin(int8_t direction, int speed) {
   setMotors(direction * s, -direction * s);
 }
 
-void driveStraightEncoderSync(int baseSpeed) {
+void driveStraightEncoderSync(int baseSpeed, long refDiff) {
   long lTicks = 0, rTicks = 0;
   readEncoders(lTicks, rTicks);
-  long encDiff = lTicks - rTicks;
+  long encDiff = (lTicks - rTicks) - refDiff;
   int syncBase = max(abs(baseSpeed), MIN_EFFECTIVE_PWM);
   int pwmAdj = constrain((int)(encDiff * 4), -40, 40);
   int leftCmd  = constrain(syncBase - pwmAdj, MIN_EFFECTIVE_PWM, MOTOR_MAX_FORWARD);
@@ -620,15 +635,17 @@ void updateUltrasonic() {
   if (nowMs - lastPingMs >= 60) {
     lastPingMs = nowMs;
 
-    // Safety timeout: atomic 32-bit read on 8-bit AVR; if echo never fell within 35 ms, set 400 cm
-    noInterrupts();
-    uint32_t startUs = usEchoStartMicros;
-    interrupts();
-    if (startUs > 0 && (micros() - startUs > 35000)) {
+    // Safety timeout: if previous echo never fell within 35 ms (clear path), set to 400 cm
+    if (usEchoStartMicros > 0) {
       noInterrupts();
-      usEchoStartMicros = 0;
+      uint32_t startUs = usEchoStartMicros;
       interrupts();
-      ultrasonicDistanceCm = 400;
+      if (startUs > 0 && (micros() - startUs > 35000)) {
+        noInterrupts();
+        usEchoStartMicros = 0;
+        interrupts();
+        ultrasonicDistanceCm = 400;
+      }
     }
 
     // Fire 10 us trigger pulse (ZERO pulseIn waiting)
@@ -733,6 +750,11 @@ void handleDataStreaming() {
 
   uint32_t nowMs = millis();
 
+  // Defer periodic telemetry briefly after [ACTION]/$CODE bursts to prevent Serial3 TX overrun
+  if ((uint32_t)(nowMs - lastSerial3BurstMs) < 25) {
+    return;
+  }
+
   // 1. COMPREHENSIVE TELEMETRY PACKET: STRICTLY 5 Hz (every 200 ms)
   //    Checked first and mutually exclusive per loop tick with $POS to prevent 64-byte Serial3 TX overrun.
   if (nowMs - lastAllDataSendMs >= 200) {
@@ -823,9 +845,7 @@ void analyzeSensors() {
 
   for (uint8_t i = 0; i < 8; i++) {
     uint8_t idx = sensorReversed ? (7 - i) : i;
-    uint16_t rawVal = sensorValues[idx];
-    // readLineWhite() populates un-inverted 0..1000 (white=low, black=high); invert for white-line tracking
-    uint16_t val = isWhiteLine ? ((rawVal < 1000) ? (1000 - rawVal) : 0) : rawVal;
+    uint16_t val = sensorValues[idx];
     totalSignal += val;
 
     if (val > maxSignal) maxSignal = val;
@@ -872,30 +892,38 @@ void readQTRLine() {
   analyzeSensors();
 
   if (lineVisible) {
-    filteredPosition = (POSITION_ALPHA * rawPos) + ((1.0f - POSITION_ALPHA) * filteredPosition);
+    if (!prevLineVisible) {
+      // Snap immediately on line re-acquisition to avoid stale-position derivative kicks
+      filteredPosition = (float)rawPos;
+    } else {
+      filteredPosition = (POSITION_ALPHA * rawPos) + ((1.0f - POSITION_ALPHA) * filteredPosition);
+    }
     position = (int16_t)(filteredPosition + 0.5f);
     lastPosition = position;
   } else {
     position = lastPosition;
   }
+  prevLineVisible = lineVisible;
 
   pidErrorOut = position - 3500;
 }
 
-// Read Left Half (3cm) for Bit C (Row 1) or Bit A (Row 2) - BLACK IS 1, WHITE IS 0
+// Read Left Half (3cm) for Bit C (Row 1) or Bit A (Row 2) - requires >=2 sensors to reject narrow line drift
 bool readBitLeft() {
-  uint16_t v0 = sensorValues[sensorReversed ? 7 : 0];
-  uint16_t v1 = sensorValues[sensorReversed ? 6 : 1];
-  uint16_t v2 = sensorValues[sensorReversed ? 5 : 2];
-  return (v0 >= ACTIVE_THR || v1 >= ACTIVE_THR || v2 >= ACTIVE_THR);
+  uint8_t hits = 0;
+  if (sensorValues[sensorReversed ? 7 : 0] >= ACTIVE_THR) hits++;
+  if (sensorValues[sensorReversed ? 6 : 1] >= ACTIVE_THR) hits++;
+  if (sensorValues[sensorReversed ? 5 : 2] >= ACTIVE_THR) hits++;
+  return (hits >= 2);
 }
 
-// Read Right Half (3cm) for Bit D (Row 1) or Bit B (Row 2) - BLACK IS 1, WHITE IS 0
+// Read Right Half (3cm) for Bit D (Row 1) or Bit B (Row 2) - requires >=2 sensors to reject narrow line drift
 bool readBitRight() {
-  uint16_t v5 = sensorValues[sensorReversed ? 2 : 5];
-  uint16_t v6 = sensorValues[sensorReversed ? 1 : 6];
-  uint16_t v7 = sensorValues[sensorReversed ? 0 : 7];
-  return (v5 >= ACTIVE_THR || v6 >= ACTIVE_THR || v7 >= ACTIVE_THR);
+  uint8_t hits = 0;
+  if (sensorValues[sensorReversed ? 2 : 5] >= ACTIVE_THR) hits++;
+  if (sensorValues[sensorReversed ? 1 : 6] >= ACTIVE_THR) hits++;
+  if (sensorValues[sensorReversed ? 0 : 7] >= ACTIVE_THR) hits++;
+  return (hits >= 2);
 }
 
 void emitDecodedCode(uint8_t bitA, uint8_t bitB, uint8_t bitC, uint8_t bitD, const char* tag) {
@@ -913,6 +941,7 @@ void emitDecodedCode(uint8_t bitA, uint8_t bitB, uint8_t bitC, uint8_t bitD, con
   Serial.println(dbgMsg);
   Serial3.println(dbgMsg);
 #endif
+  lastSerial3BurstMs = millis();
 }
 
 /* ============================================================
@@ -1028,7 +1057,8 @@ void printCalibrationReport() {
   Serial3.print(F(" [AUTO-THR] ACTIVE_THR: ")); Serial3.print(ACTIVE_THR);
   Serial3.print(F(" | STRONG_THR: "));         Serial3.print(STRONG_THR);
   Serial3.print(F(" | MIN_LINE: "));           Serial3.println(MIN_LINE_SIGNAL);
-  delay(5);
+  Serial3.flush();
+  delay(12);
 
   Serial.println(F("\n========================================================"));
   Serial.println(F("              QTR SENSOR CALIBRATION REPORT             "));
@@ -1037,11 +1067,16 @@ void printCalibrationReport() {
   Serial.println(F("--------------------------------------------------------"));
 
   Serial3.println(F("\n========================================================"));
+  Serial3.flush();
+  delay(8);
   Serial3.println(F("              QTR SENSOR CALIBRATION REPORT             "));
   Serial3.println(F("========================================================"));
+  Serial3.flush();
+  delay(8);
   Serial3.println(F(" Sensor |  Min Raw  |  Max Raw  |   Span   |   Status   "));
   Serial3.println(F("--------------------------------------------------------"));
-  delay(5);
+  Serial3.flush();
+  delay(12);
 
   uint32_t leftSpanSum = 0;
   uint32_t rightSpanSum = 0;
@@ -1095,7 +1130,8 @@ void printCalibrationReport() {
     Serial3.print(F("   |   "));
     Serial3.println(passed ? F("OK") : F("WARN: LOW"));
 
-    delay(5);
+    Serial3.flush();
+    delay(10);
   }
 
   uint16_t leftAvg = leftSpanSum / 4;
@@ -1126,6 +1162,8 @@ void printCalibrationReport() {
              WARN_CAL_SPAN, lowSpanMask);
     Serial.println(warnBuf);
     Serial3.println(warnBuf);
+    Serial3.flush();
+    delay(10);
   }
 #endif
 }
@@ -1199,20 +1237,22 @@ void calibrateQTR() {
 }
 
 /* ============================================================
-PID FOLLOW (Exact 1.14.5.2 Logic + Anti-Stall PWM Floor)
+PID FOLLOW (Exact 1.14.5.2 Logic + Deadband Stabilization)
 ============================================================ */
 
 void resetPID() {
   integral = 0.0f;
   derivativeFiltered = 0.0f;
   lastError = (float)position - 3500.0f;
+  lastRawError = lastError;
   currentBaseSpeed = speedGentleCurve;
 }
 
 void followPID() {
   if (!lineVisible) return;
 
-  float error = (float)position - 3500.0f;
+  float rawError = (float)position - 3500.0f;
+  float error = rawError;
 
   if (fabs(error) < errorDeadband) {
     error = 0.0f;
@@ -1227,11 +1267,11 @@ void followPID() {
     integral = 0.0f;
   }
 
-  // Normalize derivative to 2 ms reference tick (500 Hz) so BOTH V1.14.5.2 /dt Kd (<0.05, e.g. 0.0018 -> 0.90)
-  // AND direct per-tick Kd (>=0.05, e.g. 0.3-0.8) provide predictable strong derivative damping.
-  float derivPerTick = (error - lastError) * (0.0020f / dt);
+  // Normalize derivative to 2 ms reference tick (500 Hz) using continuous rawError (avoids deadband steps)
+  float derivPerTick = (rawError - lastRawError) * (0.0020f / dt);
   derivativeFiltered = (dFilterAlpha * derivPerTick) + ((1.0f - dFilterAlpha) * derivativeFiltered);
   lastError = error;
+  lastRawError = rawError;
 
   float absErr = fabs(error);
   float pTerm = Kp * error;
@@ -1245,7 +1285,7 @@ void followPID() {
 
   float effectiveKd = (Kd < 0.05f) ? (Kd / 0.0020f) : Kd;
   float iTerm = Ki * integral;
-  float dTerm = effectiveKd * derivativeFiltered;
+  float dTerm = constrain(effectiveKd * derivativeFiltered, -120.0f, 120.0f);
 
   float correction = pTerm + iTerm + dTerm;
   correction = constrain(correction, -maxCorrection, maxCorrection);
@@ -1283,13 +1323,29 @@ void followPID() {
   int leftSpd  = (int)(currentBaseSpeed + correction);
   int rightSpd = (int)(currentBaseSpeed - correction);
 
-  // Prevent dual-motor static-friction stall when configured curve/min speeds are < MIN_EFFECTIVE_PWM
-  int minDriveFloor = constrain(max(MIN_EFFECTIVE_PWM, speedMinBase), MIN_EFFECTIVE_PWM, MOTOR_MAX_FORWARD);
-  int peakMag = max(abs(leftSpd), abs(rightSpd));
-  if (peakMag < minDriveFloor) {
-    int boost = minDriveFloor - peakMag;
-    leftSpd  += boost;
-    rightSpd += boost;
+  // Compensate motor static-friction deadband while preserving steering differential
+  const int DRIVE_FLOOR_PWM = 60;
+  const int REV_BRAKE_THRESH = -18;
+  if (leftSpd > 0 && rightSpd > 0) {
+    int minSpd = min(leftSpd, rightSpd);
+    if (minSpd < DRIVE_FLOOR_PWM) {
+      int shift = DRIVE_FLOOR_PWM - minSpd;
+      if (max(leftSpd, rightSpd) + shift <= MOTOR_MAX_FORWARD) {
+        leftSpd += shift;
+        rightSpd += shift;
+      } else {
+        if (leftSpd < 45) leftSpd = 0;
+        if (rightSpd < 45) rightSpd = 0;
+      }
+    }
+  } else {
+    if (leftSpd > 0 && leftSpd < 45) leftSpd = 0;
+    else if (leftSpd < 0 && leftSpd > REV_BRAKE_THRESH) leftSpd = 0;
+    else if (leftSpd <= REV_BRAKE_THRESH && leftSpd > -MIN_EFFECTIVE_PWM) leftSpd = -MIN_EFFECTIVE_PWM;
+
+    if (rightSpd > 0 && rightSpd < 45) rightSpd = 0;
+    else if (rightSpd < 0 && rightSpd > REV_BRAKE_THRESH) rightSpd = 0;
+    else if (rightSpd <= REV_BRAKE_THRESH && rightSpd > -MIN_EFFECTIVE_PWM) rightSpd = -MIN_EFFECTIVE_PWM;
   }
 
   leftSpd  = constrain(leftSpd,  MOTOR_MAX_REVERSE, MOTOR_MAX_FORWARD);
@@ -1323,8 +1379,6 @@ Turn chooseTurn(bool left, bool straight, bool right) {
 }
 
 void startJunction() {
-  lostSince = 0;
-  checkerLostSince = 0;
   transitionToState(ST_JUNC_PROBE);
   jSeenL = (mask & LEFT_MASK);
   jSeenR = (mask & RIGHT_MASK);
@@ -1344,6 +1398,7 @@ void startPivot(Turn turn) {
   pivotPhase = 0;
   pivotClearCount = 0;
   pivotCaptureCount = 0;
+  pivotBrakeStartMs = 0;
   transitionToState(ST_PIVOT);
 }
 
@@ -1395,24 +1450,25 @@ void beginLostBrake(int8_t spinDirUsed) {
 }
 
 void startLost() {
-  lostSince = 0;
-  checkerLostSince = 0;
   transitionToState(ST_LOST);
   lostCaptureCount = 0;
   resetJunctionIrLatch();
 
-  if (lastPosition < 2800) {
+  if (lastPosition < 3300) {
     lostDirection = -1;
-  } else if (lastPosition > 4200) {
+  } else if (lastPosition > 3700) {
     lostDirection = 1;
   } else {
     lostDirection = uturnDir;
   }
 
-  // If line disappeared while centered, probe forward across potential gap / C=0,D=0 code block
-  if (abs(lastPosition - 3500) < 800) {
-    resetEncoders();
-    decodeTickOffset = 5; // Account for ~15ms (~0.7cm) pre-debounce travel into Row 1
+  // Only probe straight ahead if line disappeared while centered and NOT already mid-turn
+  if (abs(lastPosition - 3500) < 550 && abs(pidOutputOut) < 80) {
+    long lE = 0, rE = 0;
+    readEncoders(lE, rE);
+    gapProbeStartTicks = (lE + rE) / 2;
+    gapProbeSyncDiff   = lE - rE;
+    decodeTickOffset = 0;
     cVote = 0; dVote = 0; aVote = 0; bVote = 0;
     sampleCountRow1 = 0; sampleCountRow2 = 0;
     lostPhase = LP_GAP_PROBE;
@@ -1426,11 +1482,18 @@ void runLost() {
 
   switch (lostPhase) {
     case LP_GAP_PROBE: {
-      driveStraightEncoderSync(alignSpeed);
+      driveStraightEncoderSync(alignSpeed, gapProbeSyncDiff);
 
       long lL = 0, lR = 0;
       readEncoders(lL, lR);
-      long cDist = decodeTickOffset + (abs(lL) + abs(lR)) / 2;
+      long cDist = abs(((lL + lR) / 2) - gapProbeStartTicks);
+
+      // Early exit if a normal thin centered line reappears across a track gap
+      if (cDist >= 8 && cDist < TICKS_BLOCK_6CM && lineVisible &&
+          (mask & CENTER_MASK) && activeCount <= 3 && !readBitLeft() && !readBitRight()) {
+        resumeFollow();
+        return;
+      }
 
       // Midpoint-gated Row 1 (~1.5 cm = 6..16 ticks): C on Left, D on Right
       if (cDist < TICKS_ROW_3CM) {
@@ -1448,24 +1511,24 @@ void runLost() {
           sampleCountRow2++;
         }
       }
-      // Past 6 cm (43..71 ticks): Re-acquire line
-      else if (cDist < 72) {
+      // Past 6 cm (43..56 ticks): Re-acquire line
+      else if (cDist < (TICKS_BLOCK_6CM + 13)) {
         if (isLineReacquired()) {
           uint8_t bitC = (sampleCountRow1 > 0 && cVote > (sampleCountRow1 / 2)) ? 1 : 0;
           uint8_t bitD = (sampleCountRow1 > 0 && dVote > (sampleCountRow1 / 2)) ? 1 : 0;
           uint8_t bitA = (sampleCountRow2 > 0 && aVote > (sampleCountRow2 / 2)) ? 1 : 0;
           uint8_t bitB = (sampleCountRow2 > 0 && bVote > (sampleCountRow2 / 2)) ? 1 : 0;
 
-          if (bitA || bitB || bitC || bitD) {
+          // LP_GAP_PROBE only decodes Row-1-white (C=0, D=0) 2x2 blocks
+          if (bitC == 0 && bitD == 0 && (bitA || bitB)) {
             emitDecodedCode(bitA, bitB, bitC, bitD, "Probed");
           }
           resumeFollow();
           return;
         }
       }
-
-      // Unconditional dead-end / stall timeout -> hand off to rotational search
-      if (cDist >= 72 || elapsed > 400) {
+      // Dead end / no line found after ~8 cm (56 ticks) or 250ms -> hand off to search
+      else if (cDist >= 56 || elapsed > 250) {
         lostPhase = LP_SEARCH1;
         stateTimer = millis();
       }
@@ -1486,7 +1549,7 @@ void runLost() {
       spin(lostDirection, searchSpeed);
       if (lineVisible) {
         beginLostBrake(lostDirection);
-      } else if (elapsed > 520) {
+      } else if (elapsed > 380) {
         lostPhase = LP_SEARCH2;
         stateTimer = millis();
       }
@@ -1496,7 +1559,7 @@ void runLost() {
       spin(-lostDirection, searchSpeed);
       if (lineVisible) {
         beginLostBrake(-lostDirection);
-      } else if (elapsed > 520) {
+      } else if (elapsed > 650) {
         lostPhase = LP_UTURN;
         stateTimer = millis();
       }
@@ -1506,7 +1569,7 @@ void runLost() {
       spin(uturnDir, uturnSpeed);
       if (elapsed > 50 && lineVisible) {
         beginLostBrake(uturnDir);
-      } else if (elapsed > UTURN_TIMEOUT_MS) {
+      } else if (elapsed > LOST_UTURN_TIMEOUT_MS) {
         transitionToState(ST_STOP);
       }
       break;
@@ -1559,11 +1622,12 @@ OBSTACLE AVOIDANCE U-TURN (From V1.15.4, Non-Interfering)
 ============================================================ */
 
 void startUturn(const char* reason) {
-  resetEncoders();
+  long lE = 0, rE = 0;
+  readEncoders(lE, rE);
+  uturnStartL = lE;
+  uturnStartR = rE;
   resetJunctionIrLatch();
   codeCandActive = false;
-  lostSince = 0;
-  checkerLostSince = 0;
   transitionToState(ST_UTURN);
   stateTimer = millis();
   lostCaptureCount = 0;
@@ -1575,6 +1639,7 @@ void startUturn(const char* reason) {
   snprintf(utBuf, sizeof(utBuf), "[ACTION] U-Turn triggered: %s", reason);
   Serial.println(utBuf);
   Serial3.println(utBuf);
+  lastSerial3BurstMs = millis();
 #endif
 }
 
@@ -1583,21 +1648,23 @@ void startUturn(const char* reason) {
 ============================================================ */
 
 void startCodeDecoding(long preTicks) {
-  lostSince = 0;
-  checkerLostSince = 0;
+  long lE = 0, rE = 0;
+  readEncoders(lE, rE);
+  decodeStartTicks = (lE + rE) / 2;
+  decodeSyncDiff   = lE - rE;
   transitionToState(ST_DECODE_CODE);
   decodePhase = 0;
   decodeTickOffset = preTicks;
   stateTimer = millis();
   cVote = 0; dVote = 0; aVote = 0; bVote = 0;
   sampleCountRow1 = 0; sampleCountRow2 = 0;
-  resetEncoders();
   resetJunctionIrLatch();
   codeCandActive = false;
 
 #if DEBUG_SERIAL
   Serial.println(F("[ACTION] Code Block Encountered! Starting Decode..."));
   Serial3.println(F("[ACTION] Code Block Encountered! Starting Decode..."));
+  lastSerial3BurstMs = millis();
 #endif
 }
 
@@ -1606,6 +1673,8 @@ SUPERVISOR LOOP (Exact 1.14.5.2 Line Follow + Non-Interfering 2x2 Guard)
 ============================================================ */
 
 void processFollowState() {
+  static uint32_t lostSince = 0;
+
   if (stopAtFinish && strongCount >= 7) {
     if (++finishCounter >= FINISH_CONFIRM) {
       lostSince = 0;
@@ -1617,9 +1686,11 @@ void processFollowState() {
     finishCounter = 0;
   }
 
-  bool leftBranch  = (mask & LEFT_MASK);
-  bool rightBranch = (mask & RIGHT_MASK);
-  bool centerTrack = (mask & CENTER_MASK);
+  bool leftBranch   = (mask & LEFT_MASK);
+  bool rightBranch  = (mask & RIGHT_MASK);
+  bool farLeftEdge  = (mask & (1 << 0));
+  bool farRightEdge = (mask & (1 << 7));
+  bool centerTrack  = (mask & CENTER_MASK);
 
   bool irL = isIrLeftOnLine();
   bool irR = isIrRightOnLine();
@@ -1662,10 +1733,11 @@ void processFollowState() {
     codeCandActive = false;
   }
 
-  // 2. EXACT 1.14.5.2 JUNCTION DETECTION (Pure QTR, unaffected by IR requirement)
+  // 2. JUNCTION DETECTION (requires outer edge S0/S7 + >=5 active sensors or outboard IR so curves stay in PID)
   bool branchCandidate = cooldownElapsed &&
-    (((leftBranch || rightBranch) && centerTrack && activeCount >= 4) ||
-     (runs >= 2 && activeCount >= 5));
+    ((((farLeftEdge || farRightEdge) && centerTrack && activeCount >= 5) ||
+      (irTriggeredNow && centerTrack && activeCount >= 3) ||
+      (runs >= 2 && activeCount >= 5)));
 
   if (branchCandidate) {
     if (++junctionCounter >= JUNCTION_CONFIRM) {
@@ -1690,11 +1762,11 @@ void processFollowState() {
     checkerCounter = 0;
   }
 
-  // 4. LOST LINE DETECTION (1.14.5.2 80ms for corners; 15ms only when centered for Row1-white code block)
+  // 4. LOST LINE DETECTION (80ms for corners; 25ms only when centered and not mid-turn)
   if (!lineVisible) {
     if (lostSince == 0) lostSince = millis();
-    bool wasCentered = (abs(lastPosition - 3500) < 800);
-    uint32_t debounceLimit = wasCentered ? 15 : 80;
+    bool wasCentered = (abs(lastPosition - 3500) < 550) && (abs(pidOutputOut) < 80);
+    uint32_t debounceLimit = wasCentered ? 25 : 80;
 
     if ((uint32_t)(millis() - lostSince) > debounceLimit) {
       lostSince = 0;
@@ -1717,8 +1789,6 @@ void resumeFollow() {
   codeBlockCounter = 0;
   codeCandActive = false;
   lostCaptureCount = 0;
-  lostSince = 0;
-  checkerLostSince = 0;
   resetJunctionIrLatch();
   junctionCooldownStart = millis();
 }
@@ -1726,11 +1796,6 @@ void resumeFollow() {
 /* ============================================================
 SETUP & CONFIG RECEIVER (24-Parameter $CFG from V1.15.4)
 ============================================================ */
-
-float parseScaledFloat(const String &tok) {
-  if (tok.indexOf('.') >= 0) return tok.toFloat();
-  return tok.toInt() / 10000.0f;
-}
 
 void waitForConfigValues() {
   Serial.println(F("[CFG] Waiting for Single-Line Configuration from Serial3..."));
@@ -1745,21 +1810,17 @@ void waitForConfigValues() {
       line.trim();
 
       if (line.length() > 0) {
-        String data = line;
-        if (data.startsWith(F("$CFG,")))         data = data.substring(5);
-        else if (data.startsWith(F("CFG,")))     data = data.substring(4);
-        else if (data.startsWith(F("$CONFIG,"))) data = data.substring(8);
-        else if (data.startsWith(F("CONFIG,")))  data = data.substring(7);
-        else {
-          delay(5);
-          continue;
-        }
-        data.trim();
-
         Serial.print(F("[CFG] Received: "));
         Serial.println(line);
         Serial3.print(F("[CFG] Received: "));
         Serial3.println(line);
+
+        String data = line;
+        if (data.startsWith(F("$CFG,")))         data = data.substring(5);
+        else if (data.startsWith(F("CFG,")))     data = data.substring(4);
+        else if (data.startsWith(F("$CONFIG,"))) data = data.substring(8);
+        else if (data.startsWith(F("CONFIG,")))   data = data.substring(7);
+        data.trim();
 
         int tokenIdx = 0;
         int startIdx = 0;
@@ -1778,10 +1839,10 @@ void waitForConfigValues() {
 
           if (token.length() > 0) {
             switch (tokenIdx) {
-              case 0:  Kp = parseScaledFloat(token); break;
-              case 1:  Ki = parseScaledFloat(token); break;
-              case 2:  Kd = parseScaledFloat(token); break;
-              case 3:  speedScale = parseScaledFloat(token); break;
+              case 0:  Kp = token.toInt() / 10000.0f; break;
+              case 1:  Ki = token.toInt() / 10000.0f; break;
+              case 2:  Kd = token.toInt() / 10000.0f; break;
+              case 3:  speedScale = token.toInt() / 10000.0f; break;
               case 4:  baseSpeedStraight = token.toInt(); break;
               case 5:  baseSpeedGentleCurve = token.toInt(); break;
               case 6:  baseSpeedMediumCurve = token.toInt(); break;
@@ -1848,33 +1909,11 @@ void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
 
-  pinMode(LEFT_PWM, OUTPUT);
-  pinMode(LEFT_IN1, OUTPUT);
-  pinMode(LEFT_IN2, OUTPUT);
-  pinMode(RIGHT_PWM, OUTPUT);
-  pinMode(RIGHT_IN1, OUTPUT);
-  pinMode(RIGHT_IN2, OUTPUT);
-
-  pinMode(STBY, OUTPUT);
-  digitalWrite(STBY, HIGH);
-
-  stopMotors();
-
-  initEncoders();
-
-  pinMode(IR_LEFT_PIN, IR_PIN_MODE);
-  pinMode(IR_RIGHT_PIN, IR_PIN_MODE);
-
-  pinMode(US_TRIG, OUTPUT);
-  digitalWrite(US_TRIG, LOW);
-  pinMode(US_ECHO, INPUT);
-  attachInterrupt(digitalPinToInterrupt(US_ECHO), usEchoISR, CHANGE);
-
+#if DEBUG_SERIAL
   Serial.begin(115200);
   Serial3.begin(115200);
   Serial3.setTimeout(50);
 
-#if DEBUG_SERIAL
   Serial.println(F("[WIFI] Waiting for ESP 'CONNECTED' message (max 8s)..."));
   Serial3.println(F("[WIFI] Waiting for ESP 'CONNECTED' message..."));
 
@@ -1903,6 +1942,28 @@ void setup() {
 #endif
 
   waitForConfigValues();
+
+  pinMode(LEFT_PWM, OUTPUT);
+  pinMode(LEFT_IN1, OUTPUT);
+  pinMode(LEFT_IN2, OUTPUT);
+  pinMode(RIGHT_PWM, OUTPUT);
+  pinMode(RIGHT_IN1, OUTPUT);
+  pinMode(RIGHT_IN2, OUTPUT);
+
+  pinMode(STBY, OUTPUT);
+  digitalWrite(STBY, HIGH);
+
+  stopMotors();
+
+  initEncoders();
+
+  pinMode(IR_LEFT_PIN, IR_PIN_MODE);
+  pinMode(IR_RIGHT_PIN, IR_PIN_MODE);
+
+  pinMode(US_TRIG, OUTPUT);
+  digitalWrite(US_TRIG, LOW);
+  pinMode(US_ECHO, INPUT);
+  attachInterrupt(digitalPinToInterrupt(US_ECHO), usEchoISR, CHANGE);
 
   ADCSRA = (ADCSRA & 0xF8) | 0x05;
 
@@ -2019,12 +2080,12 @@ void loop() {
       break;
 
     case ST_DECODE_CODE: {
-      // Closed-loop encoder-synchronized straight drive (encL == encR)
-      driveStraightEncoderSync(alignSpeed);
+      // Closed-loop encoder-synchronized straight drive (relative to entry diff)
+      driveStraightEncoderSync(alignSpeed, decodeSyncDiff);
 
       long lTicks = 0, rTicks = 0;
       readEncoders(lTicks, rTicks);
-      long distTicks = decodeTickOffset + (abs(lTicks) + abs(rTicks)) / 2;
+      long distTicks = decodeTickOffset + abs(((lTicks + rTicks) / 2) - decodeStartTicks);
 
       // Phase 0: Row 1 (C on Left, D on Right) - midpoint-gated ~1.5 cm (6..16 ticks)
       if (decodePhase == 0) {
@@ -2066,11 +2127,11 @@ void loop() {
           decodePhase = 2;
         }
       }
-      // Phase 2: Exit Block - keep driving straight until thin outgoing line re-acquired
+      // Phase 2: Exit Block - keep driving straight until inner line re-acquired
       else if (decodePhase == 2) {
-        if ((distTicks >= TICKS_BLOCK_6CM + 3) && isLineReacquired() && (activeCount <= 4)) {
+        if ((distTicks > TICKS_BLOCK_6CM + 8) && isLineReacquired()) {
           resumeFollow();
-        } else if (distTicks > TICKS_BLOCK_6CM + 25 || (millis() - stateTimer > 1500)) {
+        } else if (distTicks > TICKS_BLOCK_6CM + 30 || (millis() - stateTimer > 1500)) {
           resumeFollow();
         }
       }
@@ -2081,7 +2142,7 @@ void loop() {
       uint32_t elapsed = millis() - stateTimer;
       long lL = 0, lR = 0;
       readEncoders(lL, lR);
-      long spinTicks = (abs(lL) + abs(lR)) / 2;
+      long spinTicks = (abs(lL - uturnStartL) + abs(lR - uturnStartR)) / 2;
 
       // Phase 0: Coarse Fast Spin (0 to ~120 deg = 0 to 135 ticks)
       if (uturnPhase == 0) {
@@ -2102,7 +2163,7 @@ void loop() {
           stateTimer = millis();
         }
       }
-      // Phase 2: Settle on Line & Resume (or hand off to LOST if not on line)
+      // Phase 2: Settle on Line & Resume
       else if (uturnPhase == 2) {
         stopMotors();
 
@@ -2117,11 +2178,7 @@ void loop() {
         }
 
         if ((millis() - stateTimer) > 120) {
-          if (lineVisible) {
-            resumeFollow();
-          } else {
-            startLost();
-          }
+          resumeFollow();
           break;
         }
       }
@@ -2177,22 +2234,36 @@ void loop() {
         }
       } else if (pivotPhase == 1) {
         spin(pivotDir, pivotSpeed);
-        if (isLineCentered()) {
+        if (isLineCentered() || (lineVisible && abs(position - 3500) <= 1200)) {
           stopMotors();
-          pivotCaptureCount = 0;
           pivotPhase = 2;
+          pivotBrakeStartMs = millis();
+          pivotCaptureCount = 0;
+        }
+      } else if (pivotPhase == 2) {
+        uint32_t brakeElapsed = millis() - pivotBrakeStartMs;
+        if (brakeElapsed < 14) {
+          spin(-pivotDir, MIN_EFFECTIVE_PWM);
+        } else if (brakeElapsed < 26) {
+          stopMotors();
+        } else {
+          pivotPhase = 3;
+          pivotCaptureCount = 0;
         }
       } else {
         if (isLineCentered()) {
           stopMotors();
-          if (++pivotCaptureCount >= 4) {
+          if (++pivotCaptureCount >= 3) {
             pivotCaptureCount = 0;
             resumeFollow();
           }
+        } else if (lineVisible) {
+          pivotCaptureCount = 0;
+          int8_t corrDir = (position < 3500) ? -1 : 1;
+          spin(corrDir, MIN_EFFECTIVE_PWM);
         } else {
           pivotCaptureCount = 0;
-          int8_t capDir = lineVisible ? ((position < 3500) ? -1 : 1) : pivotDir;
-          spin(capDir, pivotCaptureSpeed);
+          spin(-pivotDir, MIN_EFFECTIVE_PWM);
         }
       }
 
@@ -2203,6 +2274,8 @@ void loop() {
     }
 
     case ST_CHECKER: {
+      static uint32_t checkerLostSince = 0;
+
       if (!lineVisible) {
         if (checkerLostSince == 0) {
           checkerLostSince = millis();
