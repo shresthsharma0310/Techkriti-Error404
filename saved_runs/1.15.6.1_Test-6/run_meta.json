@@ -1,0 +1,9 @@
+{
+  "name": "1.15.6.1_Test-6",
+  "code_version": "1.15.6.1",
+  "test_run": 6,
+  "description": "detected 1000 and 0000 but didnt went straight after 0000",
+  "saved_at": "2026-12-10 22:22:34",
+  "reason": "auto_esp",
+  "ino_file": "1.15.6.1.ino"
+}
