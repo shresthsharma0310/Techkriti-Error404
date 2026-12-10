@@ -1,0 +1,9 @@
+{
+  "name": "1.15.6.1_Test-7",
+  "code_version": "1.15.6.1",
+  "test_run": 7,
+  "description": "detects 0000 and 0011 but only when goet straight through it",
+  "saved_at": "2026-12-10 22:23:28",
+  "reason": "auto_clear",
+  "ino_file": "1.15.6.1.ino"
+}
