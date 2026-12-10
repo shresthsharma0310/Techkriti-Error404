@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Error 404 — Run Videos</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --cyan: #39c5cf;
+      --blue: #58a6ff;
+      --green: #3fb950;
+      --red: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .badge {
+      padding: 4px 9px;
+      border-radius: 6px;
+      background: #0f3238;
+      border: 1px solid var(--cyan);
+      color: var(--cyan);
+      font-size: 12px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    input, select, button {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-family: inherit;
+      font-size: 12px;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--blue); }
+    button.active {
+      background: #13233a;
+      border-color: var(--blue);
+      color: var(--blue);
+      font-weight: 700;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      min-height: calc(100vh - 57px);
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    aside {
+      border-right: 1px solid var(--border);
+      background: #0b0f14;
+      padding: 12px;
+      overflow-y: auto;
+      max-height: calc(100vh - 57px);
+    }
+    .run-item {
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+    .run-item:hover { border-color: var(--blue); }
+    .run-item.selected {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 1px var(--cyan);
+    }
+    .run-title {
+      font-weight: 700;
+      color: var(--cyan);
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .run-desc {
+      color: var(--text);
+      font-size: 12px;
+      margin-top: 4px;
+      line-height: 1.35;
+    }
+    .run-sub {
+      color: var(--muted);
+      font-size: 11px;
+      margin-top: 5px;
+      display: flex;
+      justify-content: space-between;
+    }
+    main {
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .stream-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    video {
+      width: 100%;
+      max-height: 74vh;
+      background: #000;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    .path-bar {
+      margin-top: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .kv {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .kv span {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .kv strong {
+      font-size: 13px;
+      color: var(--text);
+    }
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    a.btn {
+      text-decoration: none;
+      color: var(--blue);
+      border: 1px solid var(--border);
+      background: var(--bg);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    a.btn:hover { border-color: var(--blue); }
+    .status-msg {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 20px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="badge">ERROR 404</span>
+      <span>Run Videos (<code>saved_runs/</code>)</span>
+    </div>
+    <div class="controls">
+      <input id="repoInput" size="30" title="owner/repo" />
+      <input id="branchInput" size="8" value="main" title="branch" />
+      <input id="tokenInput" type="password" size="16" placeholder="PAT (if private repo)" />
+      <button id="reloadBtn">Refresh</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <input id="searchInput" style="width:100%;margin-bottom:10px;" placeholder="Filter runs..." />
+      <div id="runsList"><div class="status-msg">Loading saved_runs...</div></div>
+    </aside>
+
+    <main id="viewerArea">
+      <div class="card status-msg">Select a run from the left to load <code>saved_runs/&lt;run&gt;/*.mp4</code>.</div>
+    </main>
+  </div>
+
+  <script>
+    const STREAM_LABELS = {
+      "quad_4panel.mp4": "Quad 4-Panel",
+      "cam_and_telemetry.mp4": "Cam + Telemetry",
+      "camera_feed.mp4": "Camera Feed",
+      "telemetry_data.mp4": "Monitor Telemetry",
+      "odometry_map.mp4": "2D Odometry Map",
+      "graphs_telemetry.mp4": "PID & Motor Graphs"
+    };
+    const STREAM_ORDER = Object.keys(STREAM_LABELS);
+
+    function detectDefaultRepo() {
+      const host = window.location.hostname;
+      const parts = window.location.pathname.split("/").filter(Boolean);
+      if (host.endsWith(".github.io") && parts.length >= 1) {
+        return `${host.replace(".github.io", "")}/${parts[0]}`;
+      }
+      return "shresthsharma0310/Techkriti-Error404";
+    }
+
+    const repoInput = document.getElementById("repoInput");
+    const branchInput = document.getElementById("branchInput");
+    const tokenInput = document.getElementById("tokenInput");
+    const searchInput = document.getElementById("searchInput");
+    const runsListEl = document.getElementById("runsList");
+    const viewerArea = document.getElementById("viewerArea");
+
+    repoInput.value = localStorage.getItem("e404_gh_repo") || detectDefaultRepo();
+    branchInput.value = localStorage.getItem("e404_gh_branch") || "main";
+    tokenInput.value = localStorage.getItem("e404_gh_pat") || "";
+
+    let allRuns = [];
+    let selectedRunName = null;
+    let selectedVideoFile = "quad_4panel.mp4";
+
+    function ghHeaders() {
+      const h = { "Accept": "application/vnd.github+json" };
+      const tok = tokenInput.value.trim();
+      if (tok) h["Authorization"] = `Bearer ${tok}`;
+      return h;
+    }
+
+    // Primary URL: relative from github_pages/index.html -> ../saved_runs/<run>/<file>
+    function pagesFileUrl(runName, fileName) {
+      return `../saved_runs/${encodeURIComponent(runName)}/${encodeURIComponent(fileName)}`;
+    }
+
+    // Fallback URL if opened outside GitHub Pages (e.g. file://)
+    function rawFileUrl(repo, branch, runName, fileName) {
+      return `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/saved_runs/${encodeURIComponent(runName)}/${encodeURIComponent(fileName)}`;
+    }
+
+    async function fetchJsonWithFallback(repo, branch, runName, fileName) {
+      for (const url of [pagesFileUrl(runName, fileName), rawFileUrl(repo, branch, runName, fileName)]) {
+        try {
+          const r = await fetch(url);
+          if (r.ok) return await r.json();
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    async function loadRuns() {
+      const repo = repoInput.value.trim();
+      const branch = branchInput.value.trim() || "main";
+      localStorage.setItem("e404_gh_repo", repo);
+      localStorage.setItem("e404_gh_branch", branch);
+      localStorage.setItem("e404_gh_pat", tokenInput.value.trim());
+
+      runsListEl.innerHTML = `<div class="status-msg">Scanning saved_runs/ on ${repo}@${branch}...</div>`;
+      try {
+        const res = await fetch(
+          `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+          { headers: ghHeaders() }
+        );
+        if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+        const data = await res.json();
+        const grouped = {};
+
+        for (const item of (data.tree || [])) {
+          if (item.type !== "blob" || !item.path.startsWith("saved_runs/")) continue;
+          const parts = item.path.split("/");
+          if (parts.length < 3) continue;
+          const runName = parts[1];
+          const fileName = parts.slice(2).join("/");
+          if (!grouped[runName]) {
+            grouped[runName] = { name: runName, videos: [], files: {} };
+          }
+          grouped[runName].files[fileName] = item.path;
+          if (fileName.toLowerCase().endsWith(".mp4")) {
+            grouped[runName].videos.push(fileName);
+          }
+        }
+
+        const runs = Object.values(grouped)
+          .filter(r => r.videos.length > 0)
+          .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
+
+        await Promise.all(runs.map(async (r) => {
+          r.videos.sort((a, b) => {
+            const ia = STREAM_ORDER.indexOf(a);
+            const ib = STREAM_ORDER.indexOf(b);
+            if (ia !== -1 || ib !== -1) {
+              return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+            }
+            return a.localeCompare(b);
+          });
+          if (r.files["run_meta.json"]) {
+            r.meta = await fetchJsonWithFallback(repo, branch, r.name, "run_meta.json");
+          }
+          if (r.files["config.json"]) {
+            r.config = await fetchJsonWithFallback(repo, branch, r.name, "config.json");
+          }
+        }));
+
+        allRuns = runs;
+        if (!allRuns.length) {
+          runsListEl.innerHTML = `<div class="status-msg">No <code>.mp4</code> videos found in <code>saved_runs/</code>.</div>`;
+          return;
+        }
+        if (!selectedRunName || !allRuns.some(r => r.name === selectedRunName)) {
+          selectedRunName = allRuns[0].name;
+        }
+        renderSidebar();
+        renderViewer();
+      } catch (err) {
+        runsListEl.innerHTML = `<div class="status-msg" style="color:var(--red);">Error: ${err.message}</div>`;
+      }
+    }
+
+    function renderSidebar() {
+      const q = searchInput.value.trim().toLowerCase();
+      const filtered = allRuns.filter(r => {
+        const desc = (r.meta && r.meta.description) || "";
+        return r.name.toLowerCase().includes(q) || desc.toLowerCase().includes(q);
+      });
+
+      if (!filtered.length) {
+        runsListEl.innerHTML = `<div class="status-msg">No matching runs.</div>`;
+        return;
+      }
+
+      runsListEl.innerHTML = filtered.map(r => {
+        const desc = (r.meta && r.meta.description) || "NO description";
+        const savedAt = (r.meta && r.meta.saved_at) || "";
+        const activeCls = r.name === selectedRunName ? "selected" : "";
+        return `
+          <div class="run-item ${activeCls}" data-run="${r.name}">
+            <div class="run-title">
+              <span>${r.name}</span>
+              <span>${r.videos.length} MP4</span>
+            </div>
+            <div class="run-desc">${desc}</div>
+            <div class="run-sub">
+              <span>${savedAt}</span>
+              <span>${(r.meta && r.meta.ino_file) || ""}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      runsListEl.querySelectorAll(".run-item").forEach(el => {
+        el.addEventListener("click", () => {
+          selectedRunName = el.dataset.run;
+          renderSidebar();
+          renderViewer();
+        });
+      });
+    }
+
+    function renderViewer() {
+      const run = allRuns.find(r => r.name === selectedRunName);
+      if (!run) return;
+      const repo = repoInput.value.trim();
+      const branch = branchInput.value.trim() || "main";
+
+      if (!run.videos.includes(selectedVideoFile)) {
+        selectedVideoFile = run.videos[0];
+      }
+
+      const primaryUrl = pagesFileUrl(run.name, selectedVideoFile);
+      const fallbackUrl = rawFileUrl(repo, branch, run.name, selectedVideoFile);
+      const meta = run.meta || {};
+      const cfg = run.config || {};
+      const inoName = Object.keys(run.files).find(f => f.endsWith(".ino"));
+
+      const tabsHtml = run.videos.map(v => `
+        <button class="${v === selectedVideoFile ? "active" : ""}" data-vid="${v}">
+          ${STREAM_LABELS[v] || v}
+        </button>
+      `).join("");
+
+      viewerArea.innerHTML = `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div>
+              <strong style="font-size:16px;color:var(--cyan);">${run.name}</strong>
+              <span style="color:var(--muted);font-size:12px;margin-left:8px;">${meta.description || "NO description"}</span>
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--muted);">Speed: </label>
+              <select id="speedSelect">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1.0×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2.0×</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="stream-tabs">${tabsHtml}</div>
+          <video id="runVideo" controls playsinline preload="metadata" src="${primaryUrl}"></video>
+          <div class="path-bar">Source: <code>saved_runs/${run.name}/${selectedVideoFile}</code></div>
+
+          <div class="meta-grid">
+            <div class="kv"><span>Code Version</span><strong>${meta.code_version || "-"}</strong></div>
+            <div class="kv"><span>Test Run</span><strong>#${meta.test_run || "-"}</strong></div>
+            <div class="kv"><span>PID (Kp / Ki / Kd)</span><strong>${cfg.Kp ?? "-"} / ${cfg.Ki ?? "-"} / ${cfg.Kd ?? "-"}</strong></div>
+            <div class="kv"><span>Speed Scale / Straight</span><strong>${cfg.speedScale ?? "-"} / ${cfg.speedStraight ?? "-"}</strong></div>
+          </div>
+
+          <div class="links">
+            <a class="btn" href="${primaryUrl}" download="${run.name}_${selectedVideoFile}">⬇ Download ${selectedVideoFile}</a>
+            ${inoName ? `<a class="btn" href="${pagesFileUrl(run.name, inoName)}" download="${inoName}">⬇ ${inoName}</a>` : ""}
+            ${run.files["config.json"] ? `<a class="btn" href="${pagesFileUrl(run.name, "config.json")}" target="_blank">📄 config.json</a>` : ""}
+            ${run.files["session_data.json"] ? `<a class="btn" href="${pagesFileUrl(run.name, "session_data.json")}" download="${run.name}_session.json">📊 session_data.json</a>` : ""}
+          </div>
+        </div>
+      `;
+
+      const vidEl = document.getElementById("runVideo");
+      vidEl.addEventListener("error", () => {
+        if (vidEl.dataset.fallbackUsed !== "1") {
+          vidEl.dataset.fallbackUsed = "1";
+          vidEl.src = fallbackUrl;
+        }
+      });
+
+      viewerArea.querySelectorAll(".stream-tabs button").forEach(btn => {
+        btn.addEventListener("click", () => {
+          selectedVideoFile = btn.dataset.vid;
+          renderViewer();
+        });
+      });
+
+      document.getElementById("speedSelect").addEventListener("change", (e) => {
+        vidEl.playbackRate = parseFloat(e.target.value);
+      });
+    }
+
+    document.getElementById("reloadBtn").addEventListener("click", loadRuns);
+    searchInput.addEventListener("input", renderSidebar);
+    loadRuns();
+  </script>
+</body>
+</html>
