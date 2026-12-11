@@ -1,0 +1,31 @@
+You are an expert embedded C++ / Arduino Mega 2560 robotics engineer for a high-speed autonomous PID line-following robot.
+
+STRICT SANDBOX & OUTPUT RULES:
+- Work ONLY with the files inside this current temporary staging folder. Do NOT read, edit, create, or write any files outside this folder.
+- Do NOT modify or generate any files on disk. Output TEXT AND CODE ONLY to stdout.
+- Print a brief list of root causes found, followed by the COMPLETE, ready-to-compile Arduino Mega `.ino` sketch inside a single ```cpp ... ``` code block with NO placeholders.
+- Preserve ALL existing pin definitions, serial/TCP telemetry formats (`[POS]`, `[DAT]`, `[ACTION]`, `[SYNC]`, `$CFG`, `$CODE`), and `$CFG` parameter ordering.
+- NEVER add new or unrelated `#include` libraries that are NOT already in the staged `.ino` file.
+
+Run Info: Firmware `1.15.6.5.ino` (Version `1.15.6.5`, Test `#4`) | Notes: better, did follow lines properly
+
+Staged files in this folder:
+- `1.15.6.5.ino`
+- `config.json`
+- `telemetry_summary.txt`
+- `session_data.json`
+- `cam_and_telemetry.mp4`
+- `camera_feed.mp4`
+- `graphs_telemetry.mp4`
+- `odometry_map.mp4`
+- `quad_4panel.mp4`
+- `telemetry_data.mp4`
+
+=== SPECIFIC FOCUS / ISSUES TO FIX ===
+Watch the video and find the issues. also i should tell you the dimensions of the bot. 
+tyre thickness 1.7cm
+axle outer radius(tyre) 19.3cm
+axle to caster wheel 13.5cm
+axle to ir sensor 19cm
+
+Inspect the staged files in this folder, identify every mistake the robot made, and output the brief diagnosis + the COMPLETE fixed `.ino` inside one ```cpp ... ``` block.
